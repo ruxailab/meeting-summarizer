@@ -11,7 +11,7 @@ from dotenv import load_dotenv
 
 from meeting_state import MeetingStateManager, MeetingStatus
 from audio_recorder import AudioRecordingManager
-
+from summarizer import process_meeting_recordings, generate_structured_summary
 logging.basicConfig(
     level=logging.INFO,
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
@@ -322,10 +322,23 @@ async def end_meeting(interaction: discord.Interaction):
         )
         
         if recording_info:
-            response += f"👥 Recorded {recording_info['user_count']} user(s)\n"
-            response += f"📁 Saved to: `{recording_info['output_dir']}`"
-        
+            response += f"Recorded {recording_info['user_count']} user(s)\n"
+            response += f"Saved to: `{recording_info['output_dir']}`"
+
         await interaction.followup.send(response)
+
+        if recording_info and recording_info.get("user_count", 0) > 0:
+            await interaction.followup.send("⏳ Transcribing audio and generating summary...")
+            try:
+                transcript = process_meeting_recordings(recording_info["output_dir"])
+                if transcript:
+                    summary = generate_structured_summary(transcript)
+                    await interaction.followup.send(f"📝 **Meeting Summary**\n\n{summary}")
+                else:
+                    await interaction.followup.send("⚠️ No audio was captured to summarize.")
+            except Exception as e:
+                logger.error(f"Error generating summary: {e}")
+                await interaction.followup.send("⚠️ Could not generate summary. Check logs for details.")
         
         logger.info(
             f"Meeting ended: {ended_session.meeting_id} in guild {guild_id}, "
