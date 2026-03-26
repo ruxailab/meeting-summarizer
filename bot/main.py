@@ -1,3 +1,8 @@
+import ssl
+import certifi
+import aiohttp
+from discord.ext import commands
+
 import discord
 from discord import app_commands
 from discord.ext import commands
@@ -348,28 +353,32 @@ async def end_meeting(interaction: discord.Interaction):
         )
 
 
-def main():
+async def main():
     token = os.getenv("DISCORD_BOT_TOKEN")
     
     if not token:
         logger.error("DISCORD_BOT_TOKEN not found in environment variables")
-        logger.error("Please create a .env file with your bot token")
         sys.exit(1)
     
     Path("recordings").mkdir(exist_ok=True)
     
+    ssl_context = ssl.create_default_context(cafile=certifi.where())
+    connector = aiohttp.TCPConnector(ssl=ssl_context)
+
     try:
         logger.info("Starting bot...")
-        bot.run(token, log_handler=None)
+
+        async with aiohttp.ClientSession(connector=connector) as session:
+            bot.http._HTTPClient__session = session  # 🔥 inject SSL session
+            await bot.start(token)
+
     except discord.LoginFailure:
         logger.error("Invalid bot token")
-        sys.exit(1)
     except KeyboardInterrupt:
         logger.info("Bot stopped by user")
     except Exception as e:
         logger.error(f"Fatal error: {e}", exc_info=True)
-        sys.exit(1)
 
 
 if __name__ == "__main__":
-    main()
+    asyncio.run(main())

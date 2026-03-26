@@ -5,6 +5,7 @@ import threading
 from pathlib import Path
 from typing import Dict, Optional
 import logging
+import queue
 
 logger = logging.getLogger(__name__)
 
@@ -20,6 +21,12 @@ class AudioSink:
         self.sample_rate = 48000
         self.channels = 2
         self.sample_width = 2
+        self._queue = queue.Queue()
+        self._running = True
+
+        # Start background worker thread
+        self._thread = threading.Thread(target=self._worker, daemon=True)
+        self._thread.start()
         
         logger.info(f"AudioSink initialized for meeting {meeting_id}")
     
@@ -27,18 +34,8 @@ class AudioSink:
         if not data:
             return
         
-        with self._lock:
-            user_id = user.id if hasattr(user, 'id') else user
-            
-            if user_id not in self._user_writers:
-                username = user.name if hasattr(user, 'name') else f"user_{user_id}"
-                self._init_user_writer(user_id, username)
-            
-            try:
-                writer = self._user_writers[user_id]
-                writer.writeframes(data)
-            except Exception as e:
-                logger.error(f"Error writing audio for user {user_id}: {e}")
+        user_id = user.id if hasattr(user, 'id') else user
+        self._queue.put((user_id, user, data))
     
     def _init_user_writer(self, user_id: int, username: str):
         safe_username = "".join(c for c in username if c.isalnum() or c in (' ', '-', '_'))
@@ -56,17 +53,47 @@ class AudioSink:
         except Exception as e:
             logger.error(f"Failed to create audio file for user {user_id}: {e}")
     
+    def _worker(self):
+        while self._running:
+            try:
+                item = self._queue.get()
+
+                if item is None:
+                    break
+
+                user_id, user, data = item
+
+                # Get or create writer (LOCK ONLY FOR THIS PART)
+                with self._lock:
+                    if user_id not in self._user_writers:
+                        username = user.name if hasattr(user, 'name') else f"user_{user_id}"
+                        self._init_user_writer(user_id, username)
+
+                    writer = self._user_writers.get(user_id)
+
+                # WRITE OUTSIDE LOCK (IMPORTANT)
+                if writer:
+                    writer.writeframes(data)
+
+            except Exception as e:
+                logger.error(f"Worker error: {e}")
+    
     def cleanup(self):
+        logger.info(f"Cleaning up audio sink for meeting {self.meeting_id}")
+
+        # Stop worker thread first
+        self._running = False
+        self._queue.put(None)
+        self._thread.join()
+
         with self._lock:
-            logger.info(f"Cleaning up audio sink for meeting {self.meeting_id}")
-            
             for user_id, writer in self._user_writers.items():
                 try:
                     writer.close()
                     logger.info(f"Closed audio file for user {user_id}")
                 except Exception as e:
                     logger.error(f"Error closing audio file for user {user_id}: {e}")
-            
+
             self._user_writers.clear()
     
     def get_recording_info(self) -> dict:
